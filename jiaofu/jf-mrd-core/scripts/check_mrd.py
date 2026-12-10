@@ -58,7 +58,7 @@ REQUIRED_FM = [
     ("version", "版本号"),
     ("status", "文档状态"),
     ("updated", "最近更新日期"),
-    ("requires", "上游输入文件清单"),
+    ("requires|upstream", "上游输入文件清单（旧字段 requires 或 §13 规范字段 upstream——二者须居其一）"),
     ("scope", "范围"),
     ("coverage", "覆盖度"),
     ("reuse_assessment", "复用评估"),
@@ -67,7 +67,7 @@ REQUIRED_FM = [
 # 标量字段（值必须非空字符串）——比 REQUIRED_FM 多一个可选的 related 之外的全集
 LIST_FM = {"requires", "related", "changelog"}
 
-VERSION_RE = re.compile(r"^v\d+(?:\.\d+)*$")
+VERSION_RE = re.compile(r"^v\d+(?:\.\d+)*（[^）]+）?$")
 # 日期三态：ISO、斜杠、中文
 DATE_RE = re.compile(
     r"\d{4}-\d{2}-\d{2}"
@@ -103,28 +103,58 @@ def split_front_matter(text: str):
     return None, "front-matter 未闭合——第 1 行的 `---` 之后找不到第二个 `---`"
 
 
-def parse_front_matter(block: str):
-    """按封闭 schema 解析：一级 `key: value` + 缩进 `- item`，或 `key: [a, b]`。
+# 嵌套列表字段：一级列表字段，其元素可为标量或「子键: 值」表项（§13 upstream 结构）。
+_NESTED_LIST_FM = {"upstream"}
+_NESTED_ITEM_KV_RE = re.compile(r"^([A-Za-z_][A-Za-z0-9_-]*)[ \t]*:[ \t]*(.*)$")
 
-    返回 (data, error_message)。data 的 list 字段一定是 list，标量字段一定是 str。
+
+def parse_front_matter(block: str):
+    """按封闭 schema 解析：一级 `key: value` + 缩进 `- item`，或 `key: [a, b]`；
+    嵌套列表字段（NESTED_LIST_FM，如 §13 `upstream`）额外支持列表元素为
+    「子键: 值」表项（source/commit/note 结构，高保真工作法 §13.1 Schema）。
+
+    返回 (data, error_message)。普通 list 字段是 str 列表；嵌套列表字段是
+    dict 列表（表项子键收集进 dict）。
     """
     data: dict = {}
     current = None
+    cur_item: dict = None
     for raw in block.splitlines():
         if not raw.strip() or raw.lstrip().startswith("#"):
             continue
+        stripped = raw.strip()
+        indent = len(raw) - len(raw.lstrip(" \t"))
         item = _ITEM_RE.match(raw)
         if item:
             if current is None or not isinstance(data.get(current), list):
                 return None, ("列表项 `- %s` 没有归属的列表字段——"
                               "列表字段要写成 `字段名:` 换行后缩进 `- 值`"
                               % item.group(1).strip()[:40])
-            data[current].append(_scalar(item.group(1)))
+            value = item.group(1).strip()
+            if current in _NESTED_LIST_FM:
+                m = _NESTED_ITEM_KV_RE.match(value)
+                if m:
+                    cur_item = {m.group(1): _scalar(m.group(2).strip())}
+                    data[current].append(cur_item)
+                else:
+                    return None, ("嵌套列表字段 `%s` 的表项应为 `子键: 值`"
+                                  "（§13.1：source/commit/note），实际 `%s`"
+                                  % (current, value[:40]))
+            else:
+                data[current].append(_scalar(value))
+            continue
+        if indent >= 4 and cur_item is not None and current in _NESTED_LIST_FM:
+            m = _NESTED_ITEM_KV_RE.match(stripped)
+            if not m:
+                return None, ("嵌套表项子键行无法解析：`%s`"
+                              "（应为 `子键: 值`，4 空格以上缩进）" % stripped[:60])
+            cur_item[m.group(1)] = _scalar(m.group(2).strip())
             continue
         if raw[:1] in (" ", "\t"):
-            return None, ("不支持嵌套结构（`%s`）——front-matter 只允许"
-                          "「一级标量字段 + 一级列表字段」"
-                          % raw.strip()[:40])
+            return None, ("不支持该缩进结构（`%s`）——front-matter 允许"
+                          "「一级标量字段 + 一级列表字段 + 嵌套列表表项"
+                          "（upstream 的 source/commit/note，§13）」"
+                          % stripped[:40])
         m = _KV_RE.match(raw)
         if not m:
             return None, "无法解析的行：`%s`（只支持 `字段名: 值`）" % raw.strip()[:60]
@@ -141,6 +171,8 @@ def parse_front_matter(block: str):
             else:
                 data[key] = _scalar(value)
         current = key
+        if key not in _NESTED_LIST_FM:
+            cur_item = None
     return data, None
 
 
@@ -295,7 +327,13 @@ def _check_front_matter(text: str, report: Report) -> dict:
         report.error("F1", "front-matter 不是合法的 YAML 子集：%s" % err)
         return {}
 
-    missing = [(f, cn) for f, cn in REQUIRED_FM if f not in data]
+    missing = []
+    for f, cn in REQUIRED_FM:
+        if "|" in f:
+            if not any(alt in data for alt in f.split("|")):
+                missing.append((f, cn))
+        elif f not in data:
+            missing.append((f, cn))
     if missing:
         report.error("F2", "front-matter 缺必填字段：%s"
                      % "、".join("%s（%s）" % (f, cn) for f, cn in missing))
@@ -325,6 +363,20 @@ def _check_front_matter(text: str, report: Report) -> dict:
             report.error("F4", "`requires` 为空——下游据此判断依赖就绪，必须列出上游输入清单")
         elif any(not str(x).strip() for x in requires):
             report.error("F4", "`requires` 有空条目")
+
+    upstream = data.get("upstream")
+    if isinstance(upstream, list):
+        if not upstream:
+            report.error("F5", "`upstream` 为空——§13：上游来源列表，单一来源也用列表格式")
+        for i, entry in enumerate(upstream, 1):
+            if not isinstance(entry, dict):
+                report.error("F5", "`upstream` 第 %d 项应为表项（`- source: 路径`）" % i)
+                continue
+            if not str(entry.get("source", "")).strip():
+                report.error("F5", "`upstream` 第 %d 项缺 `source`" % i)
+            if "commit" not in entry:
+                report.error("F5", "`upstream` 第 %d 项缺 `commit`"
+                             "（非 git 来源写 \"\"，禁止留空不列——§13.3）" % i)
 
     changelog = data.get("changelog")
     if isinstance(changelog, list):
