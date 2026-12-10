@@ -1,0 +1,32 @@
+#!/bin/bash
+# PostToolUse Hook - Auto-fix .md files after Claude edits
+# This hook runs after Write/Edit tool calls on .md files
+
+# Get the file that was just edited
+FILE="$1"
+
+# Only process .md files
+if [[ "$FILE" != *.md ]]; then
+    exit 0
+fi
+
+# Check if file exists
+if [[ ! -f "$FILE" ]]; then
+    exit 0
+fi
+
+echo "Running PostToolUse hook for Mermaid validation: $FILE"
+
+# Get the project root (worktree)
+PROJECT_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
+cd "$PROJECT_ROOT" || exit 1
+
+# Run the fix command
+python <SKILL_PATH>/scripts/fix-mermaid.py fix "$FILE"
+
+# 语义校验（只报不修——条目号权威=mermaid-quality SKILL.md；ERROR 提示
+# 作者按条目号修正，WARN 计数提示治理，exit code 不拦编辑链）
+python <SKILL_PATH>/scripts/mermaid_guard/check_diagrams.py "$FILE" || true
+
+# Exit with the fix command's exit code
+exit $?

@@ -1,0 +1,50 @@
+#!/bin/bash
+# Pre-commit Hook - Block commits if Mermaid errors found in staged .md files
+# This runs before git commit to ensure no invalid Mermaid diagrams are committed
+
+# Get list of staged .md files
+STAGED_FILES=$(git diff --cached --name-only --diff-filter=ACM | grep '\.md$' || true)
+
+# If no .md files staged, allow commit
+if [[ -z "$STAGED_FILES" ]]; then
+    exit 0
+fi
+
+echo "Checking Mermaid syntax in staged .md files..."
+
+# Track if any file has errors
+HAS_ERRORS=0
+
+# Check each staged file
+while IFS= read -r file; do
+    if [[ -f "$file" ]]; then
+        echo "Checking: $file"
+
+        # Run check command (check mode returns 1 if errors found)
+        if ! python <SKILL_PATH>/scripts/fix-mermaid.py check "$file"; then
+            HAS_ERRORS=1
+        fi
+
+        # 语义校验（mermaid-quality 条目号规则：L-1/L-2/L-4/L-11、S-1/S-2、
+        # S-7、S-9、BR锚；只报不自动修，ERROR 拦提交、WARN 只计数）
+        if ! python <SKILL_PATH>/scripts/mermaid_guard/check_diagrams.py "$file"; then
+            HAS_ERRORS=1
+        fi
+    fi
+done <<< "$STAGED_FILES"
+
+# Block commit if errors found
+if [[ $HAS_ERRORS -eq 1 ]]; then
+    echo ""
+    echo "❌ Mermaid 验证失败: 检测到无效的 Mermaid 图表或语义违规"
+    echo ""
+    echo "请先修复以下问题:"
+    echo "  1. 语法错运行: python <SKILL_PATH>/scripts/fix-mermaid.py fix <file.md>"
+    echo "  2. 语义违规按报告中的条目号（L-x/S-x）对照 mermaid-quality 修正"
+    echo "  3. 或使用: git commit --no-verify (不推荐)"
+    echo ""
+    exit 1
+fi
+
+echo "✓ 所有 Mermaid 图表验证通过"
+exit 0
