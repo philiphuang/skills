@@ -1,6 +1,6 @@
 # MRD 规则整理方法论
 
-> **本文件是 wayfinding map [#35](https://github.com/philiphuang/skills-factory/issues/35) 的目的地产物（MRD 部分）。**
+> **本文件是内部 wayfinding map #35 的目的地产物（MRD 部分）。**
 > 定义从众多输入到结构化业务规则（BR+SM）的整理过程，内建增量沉淀。
 > 本方法论是 `jf-mrd-core` 的核心能力，已随 skill 落地收进本目录。
 >
@@ -290,6 +290,6 @@ BR 的决策单元和 AC 天然衔接，一脉相承。整个工作流的"规则
 
 | 决策 | ticket | 要点 |
 |------|--------|------|
-| 规则本体 | [#36](https://github.com/philiphuang/skills-factory/issues/36) | 两层 pipeline / BR-SM 交织 / 标签混合 / 来源必带 / Given-When-Then |
-| 输入采集 | [#37](https://github.com/philiphuang/skills-factory/issues/37) | 三类统一为文本 / agent提取+用户确认 / 原话+解读同录 / 6字段 |
-| 增量沉淀 | [#38](https://github.com/philiphuang/skills-factory/issues/38) | 三结果合并 / agent标冲突+人工裁决 / 状态流转留痕 |
+| 规则本体 | #36 | 两层 pipeline / BR-SM 交织 / 标签混合 / 来源必带 / Given-When-Then |
+| 输入采集 | #37 | 三类统一为文本 / agent提取+用户确认 / 原话+解读同录 / 6字段 |
+| 增量沉淀 | #38 | 三结果合并 / agent标冲突+人工裁决 / 状态流转留痕 |
