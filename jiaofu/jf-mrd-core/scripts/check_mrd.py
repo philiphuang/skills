@@ -67,7 +67,7 @@ REQUIRED_FM = [
 # 标量字段（值必须非空字符串）——比 REQUIRED_FM 多一个可选的 related 之外的全集
 LIST_FM = {"requires", "related", "changelog"}
 
-VERSION_RE = re.compile(r"^v\d+(?:\.\d+)*（[^）]+）?$")
+VERSION_RE = re.compile(r"^v\d+(?:\.\d+)*(?:（[^）]+）)?$")
 # 日期三态：ISO、斜杠、中文
 DATE_RE = re.compile(
     r"\d{4}-\d{2}-\d{2}"
@@ -449,12 +449,32 @@ def _check_br(text: str, report: Report):
                                "[解读]/标签/来源/状态）必须齐" % (bid, "、".join(missing)))
 
 
+def _check_ben(text: str, report: Report):
+    """BEN 层级显式建模门禁（issue #289，SKILL.md「BEN 层级显式建模」）。
+
+    B1: BEN 块存在时，块内须含显式层级标注——出现「层级」或关系词
+        （⊃/⊂/父/子/包含/属于/挂靠/parent/contains）至少一次；
+        平铺实体清单（只列名词、无任何关系标注）＝WARN 回人工（层级标注形态自由，
+        正文叙述式也认）。
+    B2: 未定关系标注了「待确认」不扣（SKILL.md 明文允许）——不设检查。
+    """
+    section = _section(text, lambda t: _code_re("BEN").search(t) or "业务实体" in t)
+    if section is None:
+        return  # K1 已报缺块
+    level_re = re.compile(
+        r"层级|⊃|⊂|父|包含|属于|挂靠|parent|contains", re.I)
+    if not level_re.search(section):
+        report.warn("B1", "BEN 块未见层级显式标注（层级/⊃/⊂/父子/parent/contains）——"
+                          "实体间须标注 parent/contains 关系，禁止平铺清单（issue #289）")
+
+
 def check_mrd(text: str) -> Report:
     report = Report()
     _check_front_matter(text, report)
     _check_blocks(text, report)
     _check_dr(text, report)
     _check_br(text, report)
+    _check_ben(text, report)
     return report
 
 
