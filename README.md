@@ -40,6 +40,7 @@ skillshare install philiphuang/skills/env-harness/docness -p
 | `jf-data/` | 数据建模——从业务实体推导数据域到物理表 |
 | `jf-test/` | 测试——基于 PRD 验收标准做 BDD 场景和测试用例 |
 | `jf-review/` | 评审——cherry pick 各 skill 产出，显性化成客户评审材料 |
+| `jf-gate/` | 低保真门禁——生成器中立的 HTML 原型三层门禁（呈现契约/页面框架/信息架构）＋机检脚本，任何渲染 skill 前后调用 |
 
 安装地址：`https://github.com/philiphuang/skills/tree/main/jiaofu/<skill>`
 
