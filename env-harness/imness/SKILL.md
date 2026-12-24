@@ -158,16 +158,16 @@ sdyckjq 的 cache.sh 按 raw 文件整体 SHA256 判断是否变化——增量�
 
 ### router/ — 文档路由链（群文档 → docness）
 
-群消息 → 发现文档 → 群重要性过滤 → AI 价值判断 → 待审池 → 人工审核 → docness 收录。
+群消息 → 发现文档 → 群→项目直连查表（未命中跳过）→ AI 价值判断（只注入命中片段）→ 待审池（带项目归属）→ 人工审核 → docness 收录（按项目 path 分流）。
 
 | 项 | 值 |
 |---|---|
 | 调用 | `python3 products/env-harness/imness/router/scan_runner.py`（stdin 读 JSON 消息数组） |
-| 判断维度 | 群重要性（`{kb_root}/mywork.config.md`）+ AI 判断文档类型和相关性 |
-| 配置文件 | `{kb_root}/mywork.config.md`（人类可读写 MD，含群组重要性 + 当前工作清单） |
-| 待审池 | `{kb_root}/pending-docs/{timestamp}-{id}.md`（YAML frontmatter + 上下文原文） |
-| 日志 | `{kb_root}/router-log.jsonl`（每行一条决策 JSON） |
-| 模块 | `decision.py`（数据模型）、`context_loader.py`（配置读取）、`route.py`（编排入口）、`verify.py`（验证）、`scan_runner.py`（CLI 入口） |
+| 判断维度 | 群→项目直连查表（`IMNESS_GROUPS`/`IMNESS_PROJECTS`，channel+chat_id 精确匹配）+ AI 判断文档对目标项目的收录价值 |
+| 配置文件 | `env-harness-config.yaml` 平铺键 `IMNESS_GROUPS`（群→项目路由表）、`IMNESS_PROJECTS`（项目名→路径定义）（#08 起，旧 `{kb_root}/mywork.config.md` 已退役） |
+| 待审池 | `{kb_root}/pending-docs/{timestamp}-{id}.md`（YAML frontmatter 含 project/target + 上下文原文） |
+| 日志 | `{项目根}/.tmp/router-log.jsonl`（每行一条决策 JSON；过程性文件不进库根，#292） |
+| 模块 | `decision.py`（数据模型）、`context_loader.py`（路由查表）、`route.py`（编排入口）、`verify.py`（验证）、`scan_runner.py`（CLI 入口） |
 
 **全流程**:
 ```
@@ -300,9 +300,7 @@ mark_processed("file.md")             # 标记完成
 {kb_root}/
 ├── raw/transcripts/    会话原始对话（打码版，进 git）
 ├── raw/meetings/       旧妙记 digest（#201 起停采；逐字稿由 docness 落 {$知识库}/会议纪要/）
-├── mywork.config.md    路由策略配置（群重要性+当前工作清单）
-├── pending-docs/        待审池（路由通过的文档等人工审核）
-├── router-log.jsonl     路由决策日志
+├── pending-docs/        待审池（路由通过的文档等人工审核，frontmatter 带 project/target）
 ├── wiki/topics/        主题页：compiled_truth（rewrite-not-append）+ timeline（append-only 带溯源）
 ├── wiki/entities/      实体页：人物/概念
 ├── wiki/sources/       素材摘要：每个 ingest 过的 transcript 对应一页

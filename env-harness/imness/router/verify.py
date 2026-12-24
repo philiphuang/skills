@@ -3,13 +3,13 @@
 三个验证点：
   1. 路由输入验证: 消息、文档引用的格式合法性
   2. 待审池验证: pending 文件 frontmatter 完整性
-  3. 配置验证: mywork.config.md 格式正确性
+  3. 配置验证: IMNESS_GROUPS / IMNESS_PROJECTS 三键 schema 正确性
 """
 import json
 import re
 from pathlib import Path
 
-from .context_loader import root, kb_root
+from .context_loader import kb_root
 from ._shared import parse_fm
 
 
@@ -59,19 +59,30 @@ def verify_pending_file(path: Path) -> list[str]:
 
 
 def verify_config() -> list[str]:
-    p = kb_root() / "mywork.config.md"
-    if not p.exists():
-        return ["mywork.config.md 不存在"]
+    """#08 群→项目直连分流的三键 schema 校验＋悬空引用检测。"""
+    import config as _imness_config
     issues: list[str] = []
-    text = p.read_text()
-    if "## 群组重要性" not in text:
-        issues.append("缺少 ## 群组重要性 段")
-    if "## 当前工作" not in text:
-        issues.append("缺少 ## 当前工作 段")
-    if any(re.match(r'^-\s*\*\*.+?\*\*\s*—\s*(high|low)\s*:', l) for l in text.split("\n")):
-        pass  # ok
-    elif "## 群组重要性" in text:
-        issues.append("群组重要性段下没有合法的群组条目")
+    groups = _imness_config.groups()
+    projects = _imness_config.projects()
+    if not groups:
+        issues.append("IMNESS_GROUPS 未配置（env-harness-config.yaml 平铺键，"
+                       "群→项目路由表）")
+    if not projects:
+        issues.append("IMNESS_PROJECTS 未配置（env-harness-config.yaml 平铺键，"
+                       "项目名→路径定义）")
+    for g in groups:
+        gid = g.get('id', '?')
+        for k in ('channel', 'id', 'name', 'project'):
+            if not g.get(k):
+                issues.append(f"IMNESS_GROUPS 条目 {gid} 缺必填字段: {k}")
+    for pname, pdef in projects.items():
+        if not isinstance(pdef, dict) or not pdef.get('path'):
+            issues.append(f"IMNESS_PROJECTS 项目 {pname} 缺 path")
+    for g in groups:
+        project = g.get('project', '')
+        if project and project not in projects:
+            issues.append(f"IMNESS_GROUPS 条目 {g.get('id', '?')} 引用了未定义的"
+                          f"项目: {project}")
     return issues
 
 
@@ -106,7 +117,7 @@ def main() -> None:
     if args.cmd == "config":
         issues = verify_config()
         if issues: [print(f"❌ {i}") for i in issues]
-        else: print("✅ mywork.config.md 格式正确")
+        else: print("✅ 路由配置（IMNESS_GROUPS/IMNESS_PROJECTS）格式正确")
 
     elif args.cmd == "pending":
         valid, issues = verify_pending_batch()

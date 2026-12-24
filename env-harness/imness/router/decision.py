@@ -52,6 +52,8 @@ class Decision:
     judgment: RouteJudgment = field(default_factory=RouteJudgment)
     action: Action = Action.SKIPPED
     summary: str = ""
+    # #08 群→项目直连分流：命中的路由归属（{project, target}）
+    route: Optional[dict] = None
 
     def to_dict(self) -> dict:
         return {
@@ -59,4 +61,5 @@ class Decision:
             "judgment": self.judgment.to_dict(),
             "action": self.action.value,
             "summary": self.summary,
+            "route": self.route if self.route else {},
         }

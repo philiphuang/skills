@@ -15,11 +15,13 @@ from pathlib import Path
 from typing import Optional
 
 from ._shared import parse_fm
-from .context_loader import group_important, full_config, root, kb_root
+from .context_loader import route_for, root, kb_root
 from .decision import Action, Decision, DocRef, DocType, RouteJudgment
 
 PENDING_DIR = kb_root() / "pending-docs"
-LOG_PATH = kb_root() / "router-log.jsonl"
+# 路由决策日志是过程性文件（只追加、无消费方读取），落项目根 .tmp/（.gitignore
+# 已忽略），不进知识库正区（#292）；kb_root 树只放知识库内容。
+LOG_PATH = root() / ".tmp" / "router-log.jsonl"
 
 _DOC_URL_RE = re.compile(
     r'https?://[\w.-]*('
@@ -62,13 +64,20 @@ def discover(messages: list[dict]) -> list[DocRef]:
 
 
 def ai_prompt(doc: DocRef) -> str:
-    """构建给 AI 的文档价值判断 prompt。"""
-    cfg = full_config()
-    return f"""你是文档路由助手。判断 IM 群聊中发现的文档是否需要处理。
+    """构建给 AI 的文档价值判断 prompt（#08：只注入命中的群/项目片段）。"""
+    r = route_for("feishu", doc.source_chat_id)
+    if r:
+        project, path, desc = r
+        ctx = f"- 项目: {project}\n- 项目知识库路径: {path}"
+        if desc:
+            ctx += f"\n- 项目说明: {desc}"
+    else:
+        ctx = "- 项目归属: 未配置"
+    return f"""你是文档路由助手。判断 IM 群聊中发现的文档对目标项目是否值得收录。
 
-## 工作配置
+## 目标项目
 
-{cfg if cfg else "（未配置 mywork.config.md）"}
+{ctx}
 
 ## 文档
 
@@ -83,18 +92,23 @@ def ai_prompt(doc: DocRef) -> str:
 
 
 def scan(messages: list[dict]) -> list[dict]:
-    """阶段A: 发现文档 → 过滤低重要性群 → 输出 AI prompt。"""
+    """阶段A: 发现文档 → 查表分流（未命中跳过）→ 输出 AI prompt。"""
     docs = discover(messages)
     results: list[dict] = []
     for doc in docs:
-        ok, reason = group_important(doc.source_chat)
-        if not ok:
+        r = route_for("feishu", doc.source_chat_id)
+        if not r:
+            reason = f"群「{doc.source_chat}」（{doc.source_chat_id}）未配置路由"
             _log(Decision(doc=doc, action=Action.SKIPPED,
-                          summary=f"跳过 (群重要性低): {reason}"))
-            results.append({"decision": "skipped", "doc": doc.to_dict(), "reason": reason})
+                          summary=f"跳过 (无路由): {reason}"))
+            results.append({"decision": "skipped", "doc": doc.to_dict(),
+                            "skipped_reason": reason})
         else:
+            project, path, desc = r
+            route = {"project": project, "target": path}
             results.append({"decision": "needs_ai", "doc": doc.to_dict(),
-                           "ai_prompt": ai_prompt(doc)})
+                            "route": route,
+                            "ai_prompt": ai_prompt(doc)})
     return results
 
 
@@ -119,8 +133,8 @@ def finalize(doc: DocRef, ai_response: dict) -> Decision:
 
 # === 待审池 ===
 
-def _pending_frontmatter(doc: DocRef, dtype: str) -> str:
-    return "\n".join([
+def _pending_frontmatter(doc: DocRef, dtype: str, route: dict | None) -> str:
+    lines = [
         "---",
         f"source_chat: {doc.source_chat}",
         f"source_chat_id: {doc.source_chat_id}",
@@ -128,9 +142,12 @@ def _pending_frontmatter(doc: DocRef, dtype: str) -> str:
         f"url: {doc.url}",
         f"filename: {doc.filename}",
         f"doc_type: {dtype}",
-        "reviewed_at: \"\"",
-        "---",
-    ])
+    ]
+    if route:
+        lines.append(f"project: {route.get('project', '')}")
+        lines.append(f"target: {route.get('target', '')}")
+    lines += ['reviewed_at: ""', "---"]
+    return "\n".join(lines)
 
 
 def write_pending(d: Decision) -> Optional[Path]:
@@ -141,7 +158,7 @@ def write_pending(d: Decision) -> Optional[Path]:
     ts = datetime.now(tz=timezone(timedelta(hours=8))).strftime("%Y%m%d-%H%M%S")
     sid = re.sub(r'[^\w.-]', '_', doc.url[:40] or "unknown")
     p = PENDING_DIR / f"{ts}-{sid}.md"
-    p.write_text(f"""{_pending_frontmatter(doc, d.judgment.doc_type_name)}
+    p.write_text(f"""{_pending_frontmatter(doc, d.judgment.doc_type_name, d.route)}
 # {d.judgment.doc_type_name or '文档'}
 
 **来源**: {doc.source_chat}
@@ -226,6 +243,8 @@ def process_accepted() -> list[dict]:
             "filename": fm.get("filename", ""),
             "doc_type": fm.get("doc_type", ""),
             "source_chat": fm.get("source_chat", ""),
+            "project": fm.get("project", ""),
+            "target": fm.get("target", ""),
             "context_snippet": ctx[:300],
             "action": "fetch_attachment" if fm.get("url", "").startswith("attachment:")
                       else "docness_collect",
@@ -286,7 +305,9 @@ def main() -> None:
                      doc_type=DocType(dd.get("doc_type","online")),
                      source_chat=dd.get("source_chat",""), source_chat_id=dd.get("source_chat_id",""),
                      context_snippet=dd.get("context_snippet",""))
+        route = data.get("route") or None
         d = finalize(doc, data["ai_response"])
+        d.route = route
         print(d.summary)
         if d.action == Action.APPROVED:
             p = write_pending(d)

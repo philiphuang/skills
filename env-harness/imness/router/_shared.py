@@ -1,6 +1,7 @@
 # frontmatter 行级解析（共用）。字段名 → 键名映射。
 _FM_KEYS = {"status": "status", "source_chat": "source_chat",
-            "doc_type": "doc_type", "url": "url"}
+            "doc_type": "doc_type", "url": "url",
+            "project": "project", "target": "target"}
 
 
 def parse_fm(text: str) -> dict:

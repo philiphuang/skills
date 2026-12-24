@@ -88,6 +88,34 @@ def _imness_section():
             return {}
 
 
+def _flat_key(name, default):
+    """读平铺结构化键（list/dict）。只走 config 文件；键缺失返回 default。
+
+    与 IMNESS_CHANNELS 同通道：config_loader > 独立安装直读 YAML。
+    """
+    try:
+        import config_loader
+        value = config_loader.get_raw(name)
+        return value if isinstance(value, (list, dict)) else default
+    except ImportError:
+        try:
+            with open(_harness_config_path()) as f:
+                value = (yaml.safe_load(f) or {}).get(name)
+            return value if isinstance(value, (list, dict)) else default
+        except Exception:
+            return default
+
+
+def groups():
+    """IMNESS_GROUPS 群层（#08）：[{channel, id, name, project}]。未配置 → []。"""
+    return _flat_key('IMNESS_GROUPS', [])
+
+
+def projects():
+    """IMNESS_PROJECTS 项目层（#08）：{project_name: {path, desc?}}。未配置 → {}。"""
+    return _flat_key('IMNESS_PROJECTS', {})
+
+
 def project_root():
     """项目根：默认 = imness/ 上级；IMNESS_PROJECT_ROOT env 可覆盖。
 
