@@ -456,16 +456,31 @@ def _check_ben(text: str, report: Report):
         （⊃/⊂/父/子/包含/属于/挂靠/parent/contains）至少一次；
         平铺实体清单（只列名词、无任何关系标注）＝WARN 回人工（层级标注形态自由，
         正文叙述式也认）。
-    B2: 未定关系标注了「待确认」不扣（SKILL.md 明文允许）——不设检查。
+    B2: BR↔BEN 强约束（issue #295 完整版）——BR 条目正文出现绑定/归属/挂靠
+        等关系词形，而 BEN 块未见任何层级标注/关系表行＝WARN 回人工（仅提示；
+        关系行是否真实覆盖回 MRD 源文档人工判定）。「待确认」标注定容许，不扣。
     """
     section = _section(text, lambda t: _code_re("BEN").search(t) or "业务实体" in t)
     if section is None:
         return  # K1 已报缺块
     level_re = re.compile(
         r"层级|⊃|⊂|父|包含|属于|挂靠|parent|contains", re.I)
-    if not level_re.search(section):
+    ben_has_relation = bool(level_re.search(section))
+    if not ben_has_relation:
         report.warn("B1", "BEN 块未见层级显式标注（层级/⊃/⊂/父子/parent/contains）——"
                           "实体间须标注 parent/contains 关系，禁止平铺清单（issue #289）")
+
+    # B2: BR 出现关系词形而 BEN 无任何关系标注（issue #295 完整版强约束的机检面）
+    if not ben_has_relation:
+        br_relation_re = re.compile(
+            r"绑定|归属|挂靠|包含于|隶属于|从属于|挂在|挂到")
+        for bid, body in _entries(text, BR_ANCHOR_RE):
+            if br_relation_re.search(body):
+                report.warn(
+                    "B2",
+                    "%s 叙述含绑定/归属/挂靠关系，而 BEN 块未见对应层级关系表行——"
+                    "BR 有、BEN 无行＝MRD 未完成（issue #295 完整版强约束）；"
+                    "回 MRD 把关系落进 BEN 层级关系表（或标「待确认」）" % bid)
 
 
 def check_mrd(text: str) -> Report:
@@ -681,6 +696,21 @@ def self_test() -> int:
         "  - 结论：取 100\n\n### 6.1 决策台账\n\n"
         "- 拍板日期：2026-08-02\n- 来源：会议 2026-08-02\n\n## 7. 术语表"),
         ["D1", "D2"], None))
+
+    # B2: BR 叙述含绑定/归属/挂靠，而 BEN 块无任何关系标注——应 WARN 回人工
+    cases.append(("BR 含绑定关系而 BEN 平铺（B2 WARN 回人工）", _mutate(
+        "积分账户、积分流水。层级：积分账户是聚合根，积分流水是子。",
+        "积分账户、积分流水。",
+    ).replace(
+        '  - [解读] "同一会员单日累计加分上限 100"',
+        '  - [解读] "同一会员的积分账户绑定一张储蓄卡"'),
+        [], ["B1", "B2"]))
+
+    # B2 反例：BEN 有关系标注时，BR 关系词形不触发
+    cases.append(("BR 含关系词但 BEN 已建模——不触发 B2", _mutate(
+        '  - [解读] "同一会员单日累计加分上限 100"',
+        '  - [解读] "同一会员的积分账户绑定一张储蓄卡"'),
+        [], None))
 
     failures = []
     for name, text, expect_errors, expect_warns in cases:
