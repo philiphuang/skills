@@ -636,8 +636,13 @@ def _check_bro_granularity(text: str, report: Report):
         return  # 无平铺条目（纯叙述形态）——颗粒度回人工，不在本检查管辖
 
     def _is_org_level(entry: str) -> bool:
+        cells = [c.strip() for c in entry.strip("|").split("|")]
+        # 表格两列形态（公司列＋角色列并存）＝两级结构在位（v1.5 落实形态），
+        # 不算组织级平铺；取角色列（第 2 列）判岗位性，公司列只作分组。
+        if len(cells) >= 2:
+            role_col = cells[1] if len(cells) > 1 else cells[0]
+            return bool(_ORG_RE.search(role_col)) and not _POST_RE.search(role_col)
         name = entry.lstrip("-* ").lstrip("|").strip()
-        # 去掉加粗/表格首列竖线，取条目名（首个单元格/首个冒号前段）
         name = re.split(r"[|：:（(]", name)[0].strip("* ")
         return bool(_ORG_RE.search(name)) and not _POST_RE.search(name)
 
@@ -972,6 +977,22 @@ def self_test() -> int:
         "- 积分运营岗：配置规则\n- 会员：攒分与用分\n",
         "- 积分运营岗（XX 公司）：配置规则\n- 会员（YY 部）：攒分与用分\n"),
         [], None))
+
+    # G1 反例：表头两列形态（公司列＋角色列并存＝两级结构在位，v1.5 落实形态）——
+    # 表头行（公司/角色词都无岗位词形）不算组织级条目
+    cases.append(("BRO 表头两列形态——表头不算组织级条目，不触发 G1", _mutate(
+        "- 积分运营岗：配置规则\n- 会员：攒分与用分\n",
+        "| 公司 | 角色 | 职责 |\n|---|---|---|\n"
+        "| XX 公司 | 积分运营岗 | 配置规则 |\n| YY 部 | 会员 | 攒分与用分 |\n"),
+        [], None))
+
+    # G1 正例：表格两列但公司名写在角色列（组织充角色）——触发
+    cases.append(("BRO 表格公司名充角色列（组织级）——触发 G1", _mutate(
+        "- 积分运营岗：配置规则\n- 会员：攒分与用分\n",
+        "| 公司 | 角色 | 职责 |\n|---|---|---|\n"
+        "| 渠道 | XX 公司 | 触达 |\n| 渠道 | YY 集团 | 分销 |\n"
+        "| 渠道 | ZZ 中心 | 结算 |\n"),
+        [], ["G1"]))
 
     # G1 边界：组织级条目仅 1 条且不过半——单条不触发（回人工，不机检）
     cases.append(("BRO 单条组织级条目（不过半）——不触发 G1", _mutate(
