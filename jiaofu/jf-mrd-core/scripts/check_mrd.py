@@ -23,6 +23,19 @@ check_mrd.py — jf-mrd-core 产物（MRD）校验门禁
   F4  requires 非空             下游据此判断依赖就绪（SKILL.md 门禁原文）
   L1  changelog 非空
   K1  9 个内容块齐
+  K1  块位置 WARN（issue #301）  BR/SM 以「## N. 业务规则/状态机」顶层集中书写
+                                而文档含 JF 块（标题匹配 JF-[0-9]+ 或「用户旅程」）
+                                → WARN 回人工（不 ERROR：存量集中制先警示后收紧）；
+                                豁免＝需求级全局规则小节（小节标题含「全局」，
+                                或块内条目全部标注跨 UC）
+  G1  BRO 颗粒度 WARN（issue #303）  BRO 块无组织分组子章节而组织级条目 ≥3 条或过半
+                                （公司名直接充当角色）→ WARN 回人工——角色须
+                                「公司-角色」两级：组织分子章节、章节内落岗位条目；
+                                纯结算型外部组织单条目化须自含岗位级四要素
+                                （职责/收益结算/不得越界/账号形态，2608 §2.4A 口径）
+  B3  BEN 结构图 WARN（issue #303）  BEN 块内无 mermaid 图 → WARN 回人工——
+                                表＋图两件套，#289 的「表/图」并列形态就此收口为
+                                缺一不放行（TP 市场 MRD 只有表无图走形根因）
   D1  DR 每条有拍板日期         「业务方拍板过的每个事项必须有一条决策记录」
   D2  DR 每条有来源
   R1  BR 每条 6 字段齐          规则ID/[原话]/[解读]/标签/来源/状态
@@ -411,6 +424,86 @@ def _check_blocks(text: str, report: Report):
                      % "、".join(missing))
 
 
+# ---------------------------------------------------------------- 块位置（#301）
+
+# BR/SM 归属门禁（issue #301，SKILL.md L398「BR 按 UC-JF 归属分散书写、
+# 不设集中 BR 大块」的机检面）。TP 市场 MRD 走形根因＝K1 只查块存在不查位置——
+# 29 条 BR 全集中 §6 顶层照样过门禁。本检查只新增 WARN，不改 F/K/R/D 既有行为。
+# 「需求级全局规则」小节＝合法的需求层收编（SKILL.md 大纲第 5 节），
+# 标题含「全局」即豁免；条目级豁免＝块内条目全部标注跨 UC（如「跨 UC：」）。
+_GLOBAL_RE = re.compile(r"全局")
+_CROSS_UC_RE = re.compile(r"跨\s*UC|跨\s*用例")
+
+# 文档含 JF 块的判据：标题出现 JF-\d+ 或「用户旅程」（与 BLOCKS 的
+# 标题/ID 双判据同口径——嵌套章节标题不一定带块码）。
+_JF_HEAD_RE = re.compile(r"JF-\d+|用户旅程")
+
+
+def _has_jf_block(text: str) -> bool:
+    return any(_JF_HEAD_RE.search(t) for _, _, t in _headings(text))
+
+
+def _top_section(text: str, title_kw: str):
+    """找标题为「## N. <中文名>（…）」样式的顶层小节，返回
+    (小节标题, 小节正文)。匹配「## 6. 业务规则（BR——…）」这类带编号、
+    带尾注的顶层标题；`###` 以下嵌套小节不算——那是分散制的正常形态。
+    找不到返回 (None, None)。
+    """
+    kw_re = re.compile(title_kw)
+    lines = text.splitlines()
+    for i, level, title in _headings(text):
+        if level == 2 and kw_re.search(title):
+            body = []
+            for j in range(i + 1, len(lines)):
+                h = HEADING_RE.match(lines[j])
+                if h and len(h.group(1)) <= level:
+                    break
+                body.append(lines[j])
+            return title, "\n".join(body)
+    return None, None
+
+
+def _all_entries_cross_uc(section_body: str) -> bool:
+    """条目级豁免判据：小节里有 BR 条目，且每条都标注跨 UC。
+    条目切法复用 `_entries` 的锚点（行首块 ID）；切不出条目
+    （小节是叙述而非条目堆）时不算全中，回人工。
+    """
+    entries = _entries(section_body, BR_ANCHOR_RE)
+    if not entries:
+        return False
+    return all(_CROSS_UC_RE.search(body) for _, body in entries)
+
+
+def _check_block_location(text: str, report: Report):
+    """K1 位置 WARN（issue #301）：BR/SM 顶层集中制检出。
+
+    检测对象——文档同时满足：
+      1. 存在「## N. 业务规则」/「## N. 状态机」顶层小节（level==2 标题，
+         标题含「业务规则」/「状态机」，编号与尾注都容许）；
+      2. 文档含 JF 块（标题匹配 JF-[0-9]+ 或「用户旅程」）——有 UC/JF 嵌套
+         结构却把 BR/SM 拉成并列顶层章节，正是 SKILL.md 大纲所禁止的形态。
+    豁免——需求级全局规则小节：小节标题含「全局」（如「## 5. 需求级全局规则」），
+    或块内条目全部标注跨 UC（条目正文含「跨 UC」/「跨用例」）。
+    WARN 不 ERROR：存量 2608 MRD 也是集中制，先警示后收紧（issue #301 方案一）。
+    """
+    if not _has_jf_block(text):
+        return  # 无 JF 嵌套结构的文档（旧制/极简），不在本门禁管辖
+    for code, cn in (("BR", "业务规则"), ("SM", "状态机")):
+        title, body = _top_section(text, cn)
+        if title is None:
+            continue
+        if _GLOBAL_RE.search(title):
+            continue  # 需求级全局规则小节＝SKILL.md 大纲第 5 节合法形态
+        if body is not None and _all_entries_cross_uc(body):
+            continue  # 条目全标注跨 UC＝需求级收编，非集中制
+        report.warn(
+            "K1", "%s 顶层集中书写（「%s」）而文档含 JF 块——SKILL.md 门禁："
+            "%s 按 UC-JF 归属分散书写于各自 JF 下方，不设集中大块；"
+            "跨 UC 的边界/范围/优先级/保密类规则挂需求级全局规则小节"
+            "（判定三问见 SKILL.md「需求级全局规则」节，issue #301）"
+            % (code, title, code))
+
+
 def _without_source_lines(body: str) -> str:
     """摘掉「来源 / 出处」那一行，再去找日期。
 
@@ -482,11 +575,92 @@ def _check_ben(text: str, report: Report):
                     "BR 有、BEN 无行＝MRD 未完成（issue #295 完整版强约束）；"
                     "回 MRD 把关系落进 BEN 层级关系表（或标「待确认」）" % bid)
 
+    # B3: 实体结构图（issue #303，owner 批注「下面应该画个图」）——
+    # 表＋图两件套。图判据＝BEN 块内出现 mermaid 代码栅栏（```mermaid … ```），
+    # 树形缩进（├─/└─）不算图：那是层级文字形态，仍属「有层级标注」的 B1 面。
+    mermaid_re = re.compile(r"```mermaid")
+    if not mermaid_re.search(section):
+        report.warn("B3", "BEN 块未见实体结构图（mermaid）——表＋图两件套，"
+                          "表承载字段、图承载全局层级关系（父子实线/引用虚线，"
+                          "2608 主体 MRD §3.5 体例）；#289 的「表/图」并列形态"
+                          "就此收口为缺一不放行（issue #303）")
+
+
+# ---------------------------------------------------------------- BRO 颗粒度（#303）
+
+# BRO 公司-角色两级门禁（issue #303，SKILL.md「公司-角色两级结构」的机检面）。
+# TP 市场 MRD 走形根因＝BRO 门禁只有「不得以人名充当」防住了太细，没防公司级太粗。
+# 「组织分组子章节」判据＝BRO 小节内存在 ### 级（或更深）标题——两级结构的正常形态；
+# 「组织级条目」判据＝条目名或正文含公司/组织词形（公司|集团|中心|OTA 等），
+# 且条目名不含岗位词形（岗|专员|经理|管理员|审核|运营 TL 之类）——
+# 「省公司」命中组织词形无岗位词形＝组织级；「运营专员（CMI）」两形都中＝岗位级。
+# WARN 不 ERROR：颗粒度是否到位最终回人工判定（客群细分、纯结算主体例外见 SKILL.md）。
+
+_ORG_RE = re.compile(r"公司|集团|中心|门户|渠道|OTA|供应商|组织|部门|部$")
+_POST_RE = re.compile(r"岗|专员|经理|管理员|审核|运营|财务|商务|销售|调度|调度人|"
+                      r"TL|负责人|操作员|客服|用户|会员|访客|游客|客户|个人|团队|成员")
+
+
+def _bro_subgrouped(section: str) -> bool:
+    """BRO 小节内有无组织分组子章节（### 及更深标题）。
+
+    2608 体例：`### 2.1 CMI 业务运营` 下落岗位条目。子章节存在即视为
+    两级结构在位——分组是否正确回人工。
+    """
+    for _, level, _ in _headings(section):
+        if level >= 3:
+            return True
+    return False
+
+
+def _check_bro_granularity(text: str, report: Report):
+    section = _section(text, lambda t: _code_re("BRO").search(t) or "业务角色" in t)
+    if section is None:
+        return  # K1 已报缺块
+    if _bro_subgrouped(section):
+        return  # 有组织分组子章节＝两级结构在位
+
+    # 无子章节：扫平铺条目，判组织级占比。条目切法复用行首锚点思路——
+    # 表格行（| 开头）或列表项（- 开头）都算条目行。
+    entry_lines = []
+    for line in section.splitlines():
+        s = line.strip()
+        if not s:
+            continue
+        if TABLE_ROW_RE.match(line) or s.startswith("- ") or s.startswith("* "):
+            # 剔表头/分隔行（---）
+            if re.match(r"^[|:\-\s]+$", s):
+                continue
+            entry_lines.append(s)
+    if not entry_lines:
+        return  # 无平铺条目（纯叙述形态）——颗粒度回人工，不在本检查管辖
+
+    def _is_org_level(entry: str) -> bool:
+        name = entry.lstrip("-* ").lstrip("|").strip()
+        # 去掉加粗/表格首列竖线，取条目名（首个单元格/首个冒号前段）
+        name = re.split(r"[|：:（(]", name)[0].strip("* ")
+        return bool(_ORG_RE.search(name)) and not _POST_RE.search(name)
+
+    org_entries = [e for e in entry_lines if _is_org_level(e)]
+    if not org_entries:
+        return  # 全部条目都带岗位词形＝岗位级平铺，颗粒度合规（分组形态回人工）
+    if len(org_entries) >= 3 or len(org_entries) * 2 > len(entry_lines):
+        report.warn(
+            "G1", "BRO 无组织分组子章节而组织级条目 %d/%d（如 %s）——"
+            "角色须「公司-角色」两级：公司太粗、人名太细，颗粒度卡在岗位层；"
+            "按组织分子章节、章节内落岗位条目（2608 主体 MRD §2 体例）；"
+            "纯结算型外部组织可单条目化但须自含岗位级四要素"
+            "（职责/收益结算/不得越界/账号形态，issue #303）"
+            % (len(org_entries), len(entry_lines),
+               "、".join(e[:12] for e in org_entries[:3])))
+
 
 def check_mrd(text: str) -> Report:
     report = Report()
     _check_front_matter(text, report)
     _check_blocks(text, report)
+    _check_block_location(text, report)
+    _check_bro_granularity(text, report)
     _check_dr(text, report)
     _check_br(text, report)
     _check_ben(text, report)
@@ -540,6 +714,11 @@ changelog:
 ## 3. BEN 业务实体
 
 积分账户、积分流水。层级：积分账户是聚合根，积分流水是子。
+
+```mermaid
+flowchart TD
+  积分账户 --> 积分流水
+```
 
 ## 4. CP 核心流程
 
@@ -711,6 +890,105 @@ def self_test() -> int:
         '  - [解读] "同一会员单日累计加分上限 100"',
         '  - [解读] "同一会员的积分账户绑定一张储蓄卡"'),
         [], None))
+
+    # K1 位置 WARN（issue #301）：BR 顶层集中制——「## N. 业务规则」顶层
+    # 小节而文档含 JF 块（标题带 JF-[0-9]+）。先摘掉分散制 BR-01，再把
+    # 需求级全局规则小节整个换成集中 BR 块（含原小节正文，不留「跨 UC」尾巴）。
+    cases.append(("BR 顶层集中制（K1 位置 WARN 回人工）",
+                  _mutate(
+                      "**业务规则**\n\n"
+                      "- **BR-01**\n"
+                      '  - [原话] "一天最多加 100 分"\n'
+                      '  - [解读] "同一会员单日累计加分上限 100"\n'
+                      "  - 标签：[金额][边界] #积分 #P0\n"
+                      "  - 来源：会议 2026-08-01\n"
+                      "  - 状态：已确认\n",
+                      "")
+                  .replace(
+                      "## 5. 需求级全局规则\n\n"
+                      "跨 UC 的边界规则：保密类 BR-02 挂需求层。\n",
+                      "## 5. 业务规则\n\n"
+                      "- **BR-01**\n"
+                      '  - [原话] "一天最多加 100 分"\n'
+                      '  - [解读] "同一会员单日累计加分上限 100"\n'
+                      "  - 标签：[金额][边界] #积分 #P0\n"
+                      "  - 来源：会议 2026-08-01\n"
+                      "  - 状态：已确认\n"),
+                  [], ["K1"]))
+
+    # K1 位置 WARN（issue #301）：SM 顶层集中制——「## N. 状态机」顶层小节
+    # 而文档含 JF 块。先摘掉嵌套 SM-01 再立顶层块。
+    cases.append(("SM 顶层集中制（K1 位置 WARN 回人工）",
+                  _mutate(
+                      "##### 4.1.1.2 SM-01 积分账户状态机（CP-01 › UC-01 › JF-01）\n\n"
+                      "- 正常 → 冻结 → 正常\n\n",
+                      "")
+                  .replace("## 5. 需求级全局规则",
+                           "## 5. 状态机\n\n"
+                           "- **SM-01** 积分账户状态机：正常 → 冻结 → 正常\n"),
+                  [], ["K1"]))
+
+    # K1 位置豁免：小节标题含「全局」＝需求级全局规则合法形态，不触发
+    cases.append(("BR 顶层小节标题含「全局」——豁免不触发位置 WARN",
+                  _mutate(
+                      "**业务规则**\n\n"
+                      "- **BR-01**\n"
+                      '  - [原话] "一天最多加 100 分"\n'
+                      '  - [解读] "同一会员单日累计加分上限 100"\n'
+                      "  - 标签：[金额][边界] #积分 #P0\n"
+                      "  - 来源：会议 2026-08-01\n"
+                      "  - 状态：已确认\n",
+                      "")
+                  .replace(
+                      "## 5. 需求级全局规则\n\n"
+                      "跨 UC 的边界规则：保密类 BR-02 挂需求层。\n",
+                      "## 5. 需求级全局规则\n\n"
+                      "- **BR-01**（跨 UC 保密类）\n"
+                      '  - [原话] "一天最多加 100 分"\n'
+                      '  - [解读] "同一会员单日累计加分上限 100"\n'
+                      "  - 标签：[保密][边界] #积分 #P0\n"
+                      "  - 来源：会议 2026-08-01\n"
+                      "  - 状态：已确认\n"),
+                  [], None))
+
+    # 分散制基准（_VALID 本体即分散制，此例显式留名）
+    cases.append(("BR/SM 分散制（嵌套在 JF 下）——通过，无位置 WARN", _VALID, [], []))
+
+    # G1: BRO 公司级平铺（issue #303）——组织名直接充当角色、无分组子章节
+    cases.append(("BRO 公司级平铺（G1 WARN 回人工）", _mutate(
+        "- 积分运营岗：配置规则\n- 会员：攒分与用分\n",
+        "- 积分运营岗：配置规则\n- 会员：攒分与用分\n"
+        "- XX 公司：下单\n- YY 公司：供货\n- ZZ 集团：结算\n"),
+        [], ["G1"]))
+
+    # G1 反例：有组织分组子章节（2608 两级体例）——不触发
+    cases.append(("BRO 组织分组子章节在位——不触发 G1", _mutate(
+        "- 积分运营岗：配置规则\n- 会员：攒分与用分\n",
+        "### 2.1 XX 公司\n\n- 积分运营岗：配置规则\n\n### 2.2 客户\n\n- 会员：攒分与用分\n"),
+        [], None))
+
+    # G1 反例：岗位级平铺（条目全带岗位词形、组织名只作属性括注）——不触发
+    cases.append(("BRO 岗位级平铺（组织名仅属性括注）——不触发 G1", _mutate(
+        "- 积分运营岗：配置规则\n- 会员：攒分与用分\n",
+        "- 积分运营岗（XX 公司）：配置规则\n- 会员（YY 部）：攒分与用分\n"),
+        [], None))
+
+    # G1 边界：组织级条目仅 1 条且不过半——单条不触发（回人工，不机检）
+    cases.append(("BRO 单条组织级条目（不过半）——不触发 G1", _mutate(
+        "- 积分运营岗：配置规则\n- 会员：攒分与用分\n",
+        "- 积分运营岗：配置规则\n- 会员：攒分与用分\n- 结算中心：出账\n"),
+        [], None))
+
+    # B3: BEN 无实体结构图（issue #303）——摘掉 _VALID 的 mermaid 图
+    cases.append(("BEN 缺实体结构图（B3 WARN 回人工）", _mutate(
+        "积分账户、积分流水。层级：积分账户是聚合根，积分流水是子。\n\n"
+        "```mermaid\nflowchart TD\n  积分账户 --> 积分流水\n```\n",
+        "积分账户、积分流水。层级：积分账户是聚合根，积分流水是子。\n"),
+        [], ["B3"]))
+
+    # B3 反例：BEN 块含 mermaid 结构图——_VALID 本体即含图（首例「合法 MRD 通过」
+    # 已验 0 WARN）；再加 B2 反例（BEN 已建模＋有图）双确认
+    cases.append(("BEN 含 mermaid 结构图——不触发 B3", _VALID, [], None))
 
     failures = []
     for name, text, expect_errors, expect_warns in cases:
