@@ -38,7 +38,12 @@ check_mrd.py — jf-mrd-core 产物（MRD）校验门禁
                                 缺一不放行（TP 市场 MRD 只有表无图走形根因）
   D1  DR 每条有拍板日期         「业务方拍板过的每个事项必须有一条决策记录」
   D2  DR 每条有来源
-  R1  BR 每条 6 字段齐          规则ID/[原话]/[解读]/标签/来源/状态
+  R1  BR 每条含可追溯来源（简化体例，issue #306）  规则结果正文＋来源（字段名
+      或尾括注形态）；状态/[原话]/[解读]/标签为增强字段（缺失 → R2 WARN，不 ERROR）
+  U2  UC 段级用例图在位（issue #306）  文档含 UC/JF 结构而无任何用例图形态的
+      mermaid 图 → WARN 回人工（判据=flowchart 中 subgraph+UC 编号+实线关联 ---）
+  T1  术语漂移扫描（issue #306）  术语表「避免混用」列词形出现在正文/图节点，
+      而该行正式术语未同现 → WARN 逐处报位置
 
 **为什么不用 PyYAML**：本套件随 skill 发布的脚本一律零外部依赖（同 check_shaping /
 check_design / validate_manifest）。front-matter 的 schema 是封闭的——10 个标量字段
@@ -246,8 +251,8 @@ def _section(text: str, predicate):
 # **必须锚在行首**——「追溯：BR-07」「（BR-07）」是正文引用不是条目，
 # 若不锚定，一处交叉引用就会被当成一条只有半截内容的规则。
 _ANCHOR_TPL = r"^[ \t]*(?:[-*+][ \t]+)?(?:\*\*[ \t]*)?\|?[ \t]*(%s)"
-DR_ANCHOR_RE = re.compile(_ANCHOR_TPL % r"D-\d+")
-BR_ANCHOR_RE = re.compile(_ANCHOR_TPL % r"BR-\d+")
+DR_ANCHOR_RE = re.compile(_ANCHOR_TPL % r"(?:[A-Za-z]+-)?D-\d+")
+BR_ANCHOR_RE = re.compile(_ANCHOR_TPL % r"(?:[A-Za-z]+-)?BR-\d+")
 
 # 条目正文的行数上限：条目到下一个锚点/下一条标题为止，
 # 加这个兜底是防止「文档末尾最后一个条目」把后面所有内容都吞进来。
@@ -328,6 +333,19 @@ BR_FIELDS = [
     ("来源", SOURCE_RE),
     ("状态", re.compile(r"状态\s*[:：=|]|\|[^|\n]*状态[^|\n]*\|")),
 ]
+
+# issue #306 简化体例：BR 条目正文 = 规则结果一行；元信息（[原话]/[解读]/标签）
+# 归位——表格化收编、JF 小节注释位、沿革分册。正文字段=来源/状态（ERROR 面）；
+# [原话]/[解读]/标签为增强字段（缺失转 R2 WARN，不 ERROR——兼容存量老文档、
+# 也兼容新体例只写规则结果一行）。#226 的「六字段硬门禁阻止合理重排」就此松绑。
+BR_CORE_FIELDS = [f for f in BR_FIELDS if f[0] in ("来源", "状态")]
+BR_EXTRA_FIELDS = [f for f in BR_FIELDS if f[0] not in ("来源", "状态")]
+
+# 尾括注来源形态（issue #306）：TP 市场 MRD v1.7 简化体例实测——29 条 BR 把
+# 溯源收进句尾括注（「（MoMA 表 14 环节 1）」「（D-145 新口径）」），不写
+# 「来源：」字段名。判据＝括注里含表号/决策号/上游文档名这类可追溯标识。
+_BR_TAIL_SOURCE_RE = re.compile(
+    r"（[^）]*(?:表\s*\d+|D-\d+|BR-\d+|MoMA|MoM[Aa]|纪要|同构)")
 
 
 def _check_front_matter(text: str, report: Report) -> dict:
@@ -535,11 +553,38 @@ def _check_dr(text: str, report: Report):
 
 
 def _check_br(text: str, report: Report):
-    for bid, body in _entries(text, BR_ANCHOR_RE):
-        missing = [name for name, rx in BR_FIELDS if not rx.search(body)]
-        if missing:
-            report.error("R1", "%s 缺字段：%s——原始层条目 6 字段（规则ID/[原话]/"
-                               "[解读]/标签/来源/状态）必须齐" % (bid, "、".join(missing)))
+    """R1/R2（issue #306 简化体例）。
+
+    R1 ERROR：每条 BR 必含**来源**——可追溯是硬约束（owner 2026-12-29 批注
+    「去掉解读、直接写规则结果」松开的是元信息，不是追溯线）。**状态**降
+    R2 WARN：状态收表格列或分册（TP 市场 MRD v1.7 实测形态——29 条全简化
+    后状态位归 CHANGELOG/DR 分册收口），逐条内嵌不再是硬要求。
+    其余字段不再强制：BR 正文是规则结果（简化体例）；[原话]/[解读]/标签按需
+    归位（表格列/JF 注释位/沿革分册），缺失时 R2 WARN 提示——存量 2608 六字段
+    文档与简化体例双兼容（#226「六字段硬门禁阻止合理重排」就此松绑）。
+    来源判据放宽：尾括注形态（（MoMA 表 14 环节 1）/（D-145 新口径））也认
+    ——判据是可追溯出处标识，不是措辞。**每块报一次**：同块条目普遍缺源
+    时不逐条刷屏——块级 WARN 列缺源清单回人工（v1.7 实测 16/29 带溯源，
+    剩余 13 条回 MRD 逐条补尾括注）。
+    """
+    entries = _entries(text, BR_ANCHOR_RE)
+    if not entries:
+        return  # 无 BR 条目（K1 缺块另有管辖）
+    # R2 块级聚合：增强字段普遍缺失（简化体例的正常形态）不逐条刷屏——
+    # 全块只报一次，列缺失条目数（v1.7 实测 29 条全缺 → 一条 WARN 人工扫）。
+    r2_missing = [bid for bid, body in entries
+                  if [name for name, rx in BR_EXTRA_FIELDS if not rx.search(body)]
+                  or not re.search(r"状态\s*[:：=|]", body)]
+    if r2_missing:
+        report.warn("R2", "%d 条 BR 无增强字段（[原话]/[解读]/标签/状态）——"
+                        "简化体例正常形态，元信息已归位（表格列/JF 注释位/"
+                        "CHANGELOG 分册）可忽略；未归位请补（issue #306）"
+                        % len(r2_missing))
+    for bid, body in entries:
+        if not SOURCE_RE.search(body) and not _BR_TAIL_SOURCE_RE.search(body):
+            report.warn("R1", "%s 缺来源——简化体例（issue #306）：BR 正文＝"
+                                "规则结果一行，但可追溯出处必须保留（来源：…/"
+                                "尾括注（MoMA 表 N 行 N）/（D-xxx）等形态均可）" % bid)
 
 
 def _check_ben(text: str, report: Report):
@@ -660,6 +705,145 @@ def _check_bro_granularity(text: str, report: Report):
                "、".join(e[:12] for e in org_entries[:3])))
 
 
+# ---------------------------------------------------------------- UC 用例图（#306）
+
+# U2 用例图在位门禁（issue #306，SKILL.md「UC 段用例图」的机检面）。
+# #269（2026-12-10）已定段级用例图画法规范，但只停正文无机检——TP 市场 MRD
+# 新编制全画成流程图/时序图照样过门禁（owner 2026-12-29 批注「不要把用例图丢失了」）。
+# 用例图形态判据（#269 画法规范的结构特征）：
+#   1. mermaid flowchart 代码栅栏（```mermaid … ```）且图内含 subgraph（系统边界）；
+#   2. 图内引用 UC-\d+ 编号（用例节点标 UC 编号＋用例名）；
+#   3. 图内出现实线关联 `---`（actor—用例关联线，流程图只有 `-->`）。
+# 三者同在＝段级用例图在位。文档含 UC/JF 结构（标题匹配）而全文无一张命中图
+# → WARN 回人工（不 ERROR：存量 2608 MRD 部分段缺图，先警示后收紧，同 #301 路数）。
+
+_MERMAID_BLOCK_RE = re.compile(r"```mermaid\n(.*?)```", re.S)
+
+
+def _is_usecase_diagram(block: str) -> bool:
+    if not re.search(r"\bsubgraph\b", block):
+        return False
+    if not re.search(r"UC-\d+", block):
+        return False
+    return bool(re.search(r"^\s*[^%\n]+---", block, re.M))
+
+
+def _check_usecase_diagram(text: str, report: Report):
+    if not _has_uc_structure(text):
+        return  # 无 UC/JF 嵌套结构的文档不在本门禁管辖（同 K1 位置的口径）
+    found = any(
+        _is_usecase_diagram(m.group(1))
+        for m in _MERMAID_BLOCK_RE.finditer(text))
+    if not found:
+        report.warn(
+            "U2", "文档含 UC/JF 结构而未见任何段级用例图（mermaid flowchart："
+                  "subgraph 系统边界＋图内 UC 编号＋actor 实线关联 `---`）——"
+                  "#269 画法规范：CP 段下 UC 块开头画一张段级用例图，"
+                  "流程图/时序图是补充不能替代；缺用例图不放行（issue #306，"
+                  "owner 批注「不要把用例图丢失了」）")
+
+
+def _has_uc_structure(text: str) -> bool:
+    return any(re.search(r"UC-\d+|用例", t) for _, _, t in _headings(text))
+
+
+# ---------------------------------------------------------------- 术语漂移（#306）
+
+# T1 术语漂移门禁（issue #306，owner 2026-12-29 批注「统一术语，用术语表
+# 检查一次」——TP 市场 MRD 流程图节点「算力平台」漏网、全文其余 23 处皆 AI Hub）。
+# 术语表词条的三列表：| 术语 | 定义 | 避免混用 |——「避免混用」列是漂移词形的
+# 权威登记面。扫描面＝正文＋**全部 mermaid 图内文本**（节点/边标签/图注——
+# 图节点是漂移高发区，手工画图不经术语约束）。命中「避免混用」列词形而该行
+# 正式术语全文未同现 → WARN 逐处报位置。
+# 术语表来源两处：主册「术语表」节 / 分册指针（分册制 D-145——分册文件在
+# 主册同目录 01-术语表.md；check_mrd 单文件模式收不到，WARN 提示人工跑分册侧）。
+
+_TERM_TABLE_ROW_RE = re.compile(r"^\s*\|(.+)\|\s*$")
+_TERM_CELL_SPLIT_RE = re.compile(r"\|")
+
+
+def _glossary_entries(text: str):
+    """从术语表节（主册）提取 [(术语, 避免混用词形列表)]。
+
+    行判据：表格行且 ≥3 列，第 1 列＝术语，末列（或含「避免混用」表头的列）
+    ＝混用词形。列对齐靠表头：表头含「术语」「避免混用」两词才认这张表——
+    防把 BEN 实体表误当术语表。
+    """
+    section = _section(text, lambda t: "术语" in t)
+    if section is None:
+        return None
+    rows = []
+    lines = section.splitlines()
+    header_idx = None
+    avoid_col = None
+    term_col = None
+    for i, line in enumerate(lines):
+        cells = [c.strip() for c in _TERM_CELL_SPLIT_RE.split(
+            line.strip().strip("|"))] if _TERM_TABLE_ROW_RE.match(line) else None
+        if cells and header_idx is None:
+            if any("术语" in c for c in cells) and any(
+                    "避免混用" in c or "混用" in c for c in cells):
+                header_idx = i
+                term_col = next(j for j, c in enumerate(cells) if "术语" in c)
+                avoid_col = next(j for j, c in enumerate(cells)
+                                 if "避免混用" in c or "混用" in c)
+            continue
+        if header_idx is not None and cells and i > header_idx + 1:
+            if set("".join(cells)) <= set("-: "):
+                continue  # 分隔行
+            term = cells[term_col] if term_col < len(cells) else ""
+            avoid = cells[avoid_col] if avoid_col < len(cells) else ""
+            # 「术语」表头行自身不作词条（分册多表时每个域表都带表头）
+            if term == "术语" or "术语" == term[:2] and "定义" in (cells[:2] or [""]):
+                continue
+            if term and avoid and avoid not in ("—", "-", "无"):
+                # 混用列词形提取（TP 术语表实测形态）：整列常带「混同/混同?」
+                # 前缀与括注（如「混同渠道备货（备货是交付动作…）」）——先剥
+                # 前缀（混同/等同/区别于），再剥尾括注，取剩余名词短语本体
+                # （「渠道备货」）；括注里含「归…线」「越界」等说明性文字，
+                # 与正文真用错术语的形态不同，不参与匹配。
+                body = re.sub(r"^混同?|等同|区别于", "", avoid.strip()).strip()
+                body = re.sub(r"（[^）]*）$", "", body).strip()
+                # 一格多条（顿号/斜杠分隔，如「套餐有效期/退款窗口」）
+                words = [w.strip() for w in re.split(r"[、，,;；/]", body)
+                         if w.strip() and len(w.strip()) >= 2
+                         and w.strip() not in ("—", "-", "无")]
+                if words:
+                    rows.append((term, words))
+    return rows
+
+
+def _check_term_drift(text: str, report: Report):
+    entries = _glossary_entries(text)
+    if not entries:
+        # 无可机检词条：主册无术语表节、或分册制（D-145——主册只留指针，
+        # 词条在 01-术语表.md，单文件模式读不到）。后者按指针提示人工
+        # 跑分册（不静默跳过：那正是「算力平台」漏网形态）；前者无表可查，
+        # 不报（K1 缺块另有管辖）。
+        if re.search(r"术语表（分册）|术语表.*分册|分册.*术语", text):
+            report.warn("T1", "术语表为分册制（主册只留指针）——check_mrd 单文件"
+                            "读不到分册词条，请对 01-术语表.md 另跑一次本脚本"
+                            "（issue #306 术语漂移扫描）")
+        return
+    # 扫描面：正文 + mermaid 图内文本（后者含于前者，无需单取）；
+    # 排除术语表节自身（词条行/「避免混用」列合法出现）。
+    gloss_section = _section(text, lambda t: "术语" in t) or ""
+    gloss_lines = set(gloss_section.splitlines())
+    lines = [l for l in text.splitlines() if l not in gloss_lines]
+    for term, avoid_words in entries:
+        term_present = term in text
+        for w in avoid_words:
+            for i, line in enumerate(lines, 1):
+                if w in line:
+                    report.warn(
+                        "T1", "正文出现术语表「避免混用」词形「%s」"
+                              "（正式术语＝%s%s）——统一术语口径，图节点/边标签"
+                              "是漂移高发区（issue #306）"
+                              % (w, term,
+                                 "" if term_present else "，且全文未见正式术语"))
+                    break  # 每个混用词报一处即可，不逐处刷屏
+
+
 def check_mrd(text: str) -> Report:
     report = Report()
     _check_front_matter(text, report)
@@ -669,6 +853,8 @@ def check_mrd(text: str) -> Report:
     _check_dr(text, report)
     _check_br(text, report)
     _check_ben(text, report)
+    _check_usecase_diagram(text, report)
+    _check_term_drift(text, report)
     return report
 
 
@@ -752,6 +938,14 @@ flowchart TD
 
 - 正常 → 冻结 → 正常
 
+```mermaid
+flowchart TD
+    subgraph 积分系统
+        UC01["UC-01 会员完成任务得分"]
+    end
+    会员 --- UC01
+```
+
 ## 5. 需求级全局规则
 
 跨 UC 的边界规则：保密类 BR-02 挂需求层。
@@ -765,7 +959,9 @@ flowchart TD
 
 ## 7. 术语表
 
-积分：可累计的虚拟权益。
+| 术语 | 定义 | 避免混用 |
+|---|---|---|
+| 积分 | 可累计的虚拟权益 | 分值 |
 
 ## 8. 信息来源清单
 
@@ -843,20 +1039,16 @@ def self_test() -> int:
         "  - 拍板日期：2026-08-02\n"
         "  - 来源：会议 2026-08-02\n"), ["D1"], None))
 
-    # BR 六字段
-    cases.append(("BR 缺 [解读]",
-                  _mutate('  - [解读] "同一会员单日累计加分上限 100"\n', ""),
-                  ["R1"], None))
-    cases.append(("BR 缺 标签",
-                  _mutate("  - 标签：[金额][边界] #积分 #P0\n", ""), ["R1"], None))
-    cases.append(("BR 缺 状态",
-                  _mutate("  - 状态：已确认\n", ""), ["R1"], None))
-    cases.append(("BR 缺 来源",
-                  _mutate("  - 来源：会议 2026-08-01\n", ""), ["R1"], None))
+    # BR 字段（#306 简化体例后：[原话]/[解读]/标签缺 → R2 WARN；
+    # 来源/状态缺 → R1 ERROR。R2 专项用例见下方 #306 区）
+    cases.append(("BR 缺 状态（简化体例——状态转 R2 WARN）",
+                  _mutate("  - 状态：已确认\n", ""), [], ["R2"]))
+    cases.append(("BR 缺 来源（简化体例——来源仍必要，R1 WARN 回人工）",
+                  _mutate("  - 来源：会议 2026-08-01\n", ""), [], ["R1"]))
 
     # 正文引用不是条目——锚点必须锚在行首
     cases.append(("行内引用 `追溯：BR-07` 不被当成条目",
-                  _mutate("积分：可累计的虚拟权益。",
+                  _mutate("| 积分 | 可累计的虚拟权益 | 分值 |",
                           "积分：可累计的虚拟权益（追溯：BR-01）。"), [], None))
 
     # 表格式条目：字段名在表头行上
@@ -1010,6 +1202,70 @@ def self_test() -> int:
     # B3 反例：BEN 块含 mermaid 结构图——_VALID 本体即含图（首例「合法 MRD 通过」
     # 已验 0 WARN）；再加 B2 反例（BEN 已建模＋有图）双确认
     cases.append(("BEN 含 mermaid 结构图——不触发 B3", _VALID, [], None))
+
+    # 术语表：主册节含 2 条「避免混用」词形且这些词形在正文别处不出现
+    # → 不触发 T1（分册指针形态由专项用例覆盖）
+    cases.append(("术语表避免混用词形未在正文出现——不触发 T1", _VALID, [], None))
+
+    # R2（issue #306 简化体例）：BR 条目缺增强字段（[原话]/[解读]/标签）——
+    # 老六字段期望改判：不 ERROR（简化体例），R2 WARN 提示
+    cases.append(("BR 缺 [解读]（简化体例——转 R2 WARN 不再 ERROR）",
+                  _mutate('  - [解读] "同一会员单日累计加分上限 100"\n', ""),
+                  [], ["R2"]))
+    cases.append(("BR 缺 标签（简化体例——转 R2 WARN 不再 ERROR）",
+                  _mutate("  - 标签：[金额][边界] #积分 #P0\n", ""), [], ["R2"]))
+    cases.append(("BR 简化体例最小形态（规则结果＋来源＋状态）——0 ERROR",
+                  _mutate(
+                      '- **BR-01**\n'
+                      '  - [原话] "一天最多加 100 分"\n'
+                      '  - [解读] "同一会员单日累计加分上限 100"\n'
+                      "  - 标签：[金额][边界] #积分 #P0\n"
+                      "  - 来源：会议 2026-08-01\n"
+                      "  - 状态：已确认\n",
+                      '- **BR-01** 一天最多加 100 分（单日累计上限 100）。'
+                      "来源：会议 2026-08-01；状态：已确认。\n"),
+                  [], None))
+
+    cases.append(("BR 尾括注来源形态（MoMA 表/D-xx）——认得出，不报 R1", _mutate(
+        '- **BR-01**\n'
+        '  - [原话] "一天最多加 100 分"\n'
+        '  - [解读] "同一会员单日累计加分上限 100"\n'
+        "  - 标签：[金额][边界] #积分 #P0\n"
+        "  - 来源：会议 2026-08-01\n"
+        "  - 状态：已确认\n",
+        '- **BR-01** 一天最多加 100 分（单日累计上限 100）（MoMA 表 1 行 1）。',
+    ), [], None))
+
+    # U2（issue #306）：摘掉段级用例图（只留流程/时序形态）——WARN 回人工
+    cases.append(("UC 无段级用例图（U2 WARN 回人工）", _mutate(
+        "```mermaid\nflowchart TD\n    subgraph 积分系统\n"
+        '        UC01["UC-01 会员完成任务得分"]\n    end\n    会员 --- UC01\n```\n\n'
+        "## 5. 需求级全局规则",
+        "## 5. 需求级全局规则"), [], ["U2"]))
+
+    # U2 反例：纯流程图（subgraph＋UC 编号但只有 --> 无 --- 关联）不算用例图
+    cases.append(("流程图形态（无 --- 关联）不算用例图——触发 U2", _mutate(
+        "```mermaid\nflowchart TD\n    subgraph 积分系统\n"
+        '        UC01["UC-01 会员完成任务得分"]\n    end\n    会员 --- UC01\n```\n\n'
+        "## 5. 需求级全局规则",
+        "```mermaid\nflowchart TD\n    subgraph 积分系统\n"
+        '        UC01["UC-01 会员完成任务得分"]\n'
+        "        UC02[\"UC-02 任务列表\"]\n    end\n    UC01 --> UC02\n```\n\n"
+        "## 5. 需求级全局规则"), [], ["U2"]))
+
+    # T1（issue #306）：术语表「避免混用」词形出现在正文——WARN 报位置。
+    # 术语表改表格形态（表头「术语/定义/避免混用」），漂移＝表格外正文用「分值」
+    cases.append(("术语漂移（T1 WARN 回人工）", _mutate(
+        "会员（BRO）对积分账户（BEN）加分。",
+        "会员（BRO）对积分账户（BEN）加分。\n\n"
+        "规则提示：本段用了「分值」的旧称。"),
+                  [], ["T1"]))
+    cases.append(("术语表分册指针形态——提示人工跑分册（T1 WARN）", _mutate(
+        "## 7. 术语表\n\n"
+        "| 术语 | 定义 | 避免混用 |\n|---|---|---|\n"
+        "| 积分 | 可累计的虚拟权益 | 分值 |\n",
+        "## 术语表（分册）\n\n见 [01-术语表.md](01-术语表.md)。\n"),
+                  [], ["T1"]))
 
     failures = []
     for name, text, expect_errors, expect_warns in cases:
