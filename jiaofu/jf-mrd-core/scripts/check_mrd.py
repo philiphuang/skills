@@ -44,6 +44,13 @@ check_mrd.py — jf-mrd-core 产物（MRD）校验门禁
       mermaid 图 → WARN 回人工（判据=flowchart 中 subgraph+UC 编号+实线关联 ---）
   T1  术语漂移扫描（issue #306）  术语表「避免混用」列词形出现在正文/图节点，
       而该行正式术语未同现 → WARN 逐处报位置
+  T2  JF 编号字母后缀 WARN（issue #308）  JF-<数字> 编号本体紧跟字母后缀
+      （JF-01A/JF-1B）→ WARN 逐处报位置——同一 UC 下多条 JF 应按 JF-xx
+      模块内全局连续递增；JF-01 后跟中文/括号/空格是正常形态不报
+  T3  JF 主路径步骤表格 WARN（issue #308）  JF 标题下、时序图代码块之前的
+      正文出现表格（| 开头连续行）→ WARN 回人工——主路径步骤用有序列表
+      ＋自然语言（三要素并入自然语句）；JF 块内「业务规则」小节的表格
+      合法（R1/R2 语境），只卡主路径步骤段
 
 **为什么不用 PyYAML**：本套件随 skill 发布的脚本一律零外部依赖（同 check_shaping /
 check_design / validate_manifest）。front-matter 的 schema 是封闭的——10 个标量字段
@@ -844,6 +851,120 @@ def _check_term_drift(text: str, report: Report):
                     break  # 每个混用词报一处即可，不逐处刷屏
 
 
+# ---------------------------------------------------------------- JF 编号后缀（#308）
+
+# T2 JF 编号门禁（issue #308，SKILL.md「块 ID 与重号纪律」JF 后缀禁令的机检面）。
+# TP 市场 MRD v1.7 走形根因＝同一 UC 下多条 JF 用 JF-01A/JF-01B 字母后缀区分形态，
+# 正本编号规则从未定义该形态。判据：JF-<数字> 后**紧跟字母**（JF-01A、JF-1B）＝走形；
+# JF-01 后跟中文/括号/空格/标点是正常形态（如「JF-01 发起收集任务旅程」），
+# 不报——锚的是编号本体紧贴字母后缀，不是后文任意字母（图例/代码栅栏里的
+# JF-01A 形态同样命中，编号纪律全文档面适用）。
+
+
+def _check_jf_suffix(text: str, report: Report):
+    """T2：JF-<数字><字母> 编号形态 → WARN 逐处报位置（issue #308）。"""
+    for i, line in enumerate(text.splitlines(), 1):
+        seen = set()
+        for m in re.finditer(r"JF-\d+[A-Za-z]+", line):
+            jf_id = m.group(0)
+            if jf_id in seen:
+                continue  # 同一行同形重复只报一次
+            seen.add(jf_id)
+            report.warn(
+                "T2", "第 %d 行出现字母后缀 JF 编号「%s」——JF-xx 模块内全局"
+                      "连续递增，禁用字母后缀区分形态（JF-01A/JF-01B 是走形，"
+                      "TP 市场 MRD v1.7 实例）；多条 JF 落同一 UC 时按"
+                      "JF-01A→JF-01、JF-01B→JF-02 全局重排（issue #308）"
+                      % (i, jf_id))
+
+
+# ---------------------------------------------------------------- JF 步骤表格（#308）
+
+# T3 JF 主路径步骤体例门禁（issue #308，SKILL.md「JF 用户旅程」主路径步骤
+# 体例规则的机检面）。owner 2026-12-29 裁定：主路径步骤用有序列表＋自然语言
+# （三要素——谁/做什么/在什么条件下——并入自然语句），禁表格体例（TP 市场
+# MRD v1.7 走形实例：| 序号 | 谁 | 做什么 | 在什么条件下 | 四列表格）。
+# 扫描段定义：**JF 标题下、时序图代码块（```mermaid sequenceDiagram）之前的
+# 正文**。判据＝该段出现表格（| 开头连续 ≥2 行——单行竖线是普通文本不算表）。
+# 合法形态豁免：JF 块内「业务规则」小节（R1/R2 语境的 BR 表格）——扫描到
+# 该标题即止（BR 小节在主路径步骤段之后，天然截断）。
+# JF 标题判据＝剥掉章节号后以 `JF-xx` 开头（或标题含「用户旅程」）——
+# `SM-01 …（CP-01 › UC-01 › JF-01）` 这类父链交叉引用不把 SM 小节
+# 误判成 JF 段（SM 权威收口的状态定义/追溯表是合法表格，不能误报）。
+_SEQ_RE = re.compile(r"sequenceDiagram|时序图")
+_BR_SUB_RE = re.compile(r"业务规则")
+
+
+def _is_jf_heading_title(title: str) -> bool:
+    t = title.strip()
+    t = re.sub(r"^\d+(?:\.\d+)*\s+", "", t)      # 剥章节号 4.1.1.1
+    t = re.sub(r"^\*\*[ \t]*", "", t)             # 剥加粗标记 **JF-01 …
+    return bool(re.match(r"JF-\d+", t)) or "用户旅程" in t
+
+
+def _check_jf_step_table(text: str, report: Report):
+    """T3：JF 主路径步骤段出现表格 → WARN 回人工（issue #308）。
+
+    主路径步骤段＝JF 标题行到时序图代码栅栏/「业务规则」小节/下一条标题
+    （三者先到者）之间的正文。表格判据＝≥2 行连续 `|` 开头（表头＋数据行）。
+    """
+    lines = text.splitlines()
+    in_jf = False
+    jf_title = ""
+    table_start = None
+    table_count = 0
+
+    def _flush():
+        nonlocal table_start, table_count
+        if table_start is not None and table_count >= 2:
+            report.warn(
+                "T3", "%s 主路径步骤段（第 %d 行起）出现表格——owner 2026-12-29"
+                      "裁定：主路径步骤用有序列表＋自然语言（三要素——谁/做什么/"
+                      "在什么条件下——并入自然语句），禁表格体例（| 序号 | 谁 | "
+                      "做什么 | 在什么条件下 | 形态是走形，TP 市场 MRD v1.7 实例）；"
+                      "步骤序号与时序图消息序号对应关系维持（issue #308）"
+                      % (jf_title, table_start))
+        table_start, table_count = None, 0
+
+    for i, line in enumerate(lines, 1):
+        h = HEADING_RE.match(line)
+        # 加粗伪标题（**JF-01 …**）同真标题处理——嵌套章节两种写法都认
+        bold_jf = re.match(r"^[ \t]*\*\*[ \t]*(.+?)[ \t]*\*\*[ \t]*$", line)
+        if h or bold_jf:
+            _flush()  # 上一个 JF 段的悬挂表格在此收口
+            title = h.group(2) if h else bold_jf.group(1)
+            if _is_jf_heading_title(title):
+                in_jf = True
+                m = re.search(r"JF-\d+|用户旅程", title)
+                jf_title = m.group(0) if m else title[:16]
+            else:
+                in_jf = False
+                jf_title = ""
+            continue
+        if not in_jf:
+            continue
+        # 段终止三条件：时序图（代码栅栏内或引导语）/ 业务规则小节 / 其他代码栅栏
+        if _SEQ_RE.search(line) or _BR_SUB_RE.search(line) or \
+                line.lstrip().startswith("```"):
+            # 其后的表格属于图注/BR 语境，不在本门禁管辖
+            _flush()
+            in_jf = False
+            continue
+        if TABLE_ROW_RE.match(line):
+            if table_start is None:
+                table_start = i
+            table_count += 1
+        elif not line.strip():
+            continue  # 空行不断开表格（表内空行罕见，宽松处理）
+        else:
+            # 普通正文断开连续表格行——已凑满 2 行的报掉，不足 2 行的丢弃
+            if table_count >= 2:
+                _flush()
+            else:
+                table_start, table_count = None, 0
+    _flush()
+
+
 def check_mrd(text: str) -> Report:
     report = Report()
     _check_front_matter(text, report)
@@ -855,6 +976,8 @@ def check_mrd(text: str) -> Report:
     _check_ben(text, report)
     _check_usecase_diagram(text, report)
     _check_term_drift(text, report)
+    _check_jf_suffix(text, report)
+    _check_jf_step_table(text, report)
     return report
 
 
@@ -1266,6 +1389,51 @@ def self_test() -> int:
         "| 积分 | 可累计的虚拟权益 | 分值 |\n",
         "## 术语表（分册）\n\n见 [01-术语表.md](01-术语表.md)。\n"),
                   [], ["T1"]))
+
+    # T2（issue #308）：JF 编号字母后缀——同一 UC 下多条 JF 用 JF-01A/JF-01B
+    # 区分形态是走形（TP 市场 MRD v1.7 实例）；正本＝JF-xx 模块内全局连续递增。
+    # 正例：JF 标题与正文引用各一处后缀形态 → WARN 逐处报位置
+    cases.append(("JF 字母后缀编号（T2 WARN 回人工）", _mutate(
+        "##### 4.1.1.1 JF-01 完成任务得分旅程（CP-01 › UC-01 ｜ 会员）",
+        "##### 4.1.1.1 JF-01A 完成任务得分旅程（CP-01 › UC-01 ｜ 会员）",
+    ).replace(
+        "- 进入任务页 → 完成任务 → 系统加分",
+        "- 进入任务页 → 完成任务 → 系统加分（参考 JF-01B 分支旅程）"),
+                  [], ["T2", "T2"]))  # 标题＋正文引用各报一处＝逐处报位置
+    # T2 反例：JF-01 后跟中文/括号/空格是正常形态（_VALID 本体即此形态——
+    # JF-01 标题、正文 0 后缀；用例显式留名）＋正文中 JF-01 带父链引用
+    cases.append(("JF-01 后跟中文与父链引用——不触发 T2", _mutate(
+        "- 进入任务页 → 完成任务 → 系统加分",
+        "- 进入任务页 → 完成任务 → 系统加分（JF-01，父链 CP-01 › UC-01）"),
+                  [], None))
+
+    # T3（issue #308）：JF 主路径步骤走四列表格体例（TP 市场 MRD v1.7 走形
+    # 实例）→ WARN 回人工。注意 _VALID 的 JF 段在流程代码栅栏（非时序图）
+    # 之后有 SM 小节——时序图缺省时由代码栅栏/下一条标题截段。
+    cases.append(("JF 主路径步骤表格体例（T3 WARN 回人工）", _mutate(
+        "- 进入任务页 → 完成任务 → 系统加分",
+        "| 序号 | 谁 | 做什么 | 在什么条件下 |\n"
+        "|---|---|---|---|\n"
+        "| 1 | 会员 | 进入任务页 | 登录态 |\n"
+        "| 2 | 系统 | 加分 | 任务完成 |\n"),
+                  [], ["T3"]))
+    # T3 反例：BR 小节的表格合法（R1/R2 语境——简化体例收编进表格列）
+    cases.append(("BR 小节表格（简化体例收编）——不触发 T3", _mutate(
+        "- **BR-01**\n"
+        '  - [原话] "一天最多加 100 分"\n'
+        '  - [解读] "同一会员单日累计加分上限 100"\n'
+        "  - 标签：[金额][边界] #积分 #P0\n"
+        "  - 来源：会议 2026-08-01\n"
+        "  - 状态：已确认\n",
+        "| 规则ID | [原话] | [解读] | 标签 | 来源 | 状态 |\n"
+        "|---|---|---|---|---|---|\n"
+        "| BR-01 | 一天最多加 100 分 | 单日累计上限 100 | [金额][边界] | "
+        "会议 2026-08-01 | 已确认 |\n"),
+                  [], None))
+    # T3 反例：时序图之前的有序列表步骤＝正本体例（_VALID 本体即此形态，
+    # 用例显式留名）
+    cases.append(("JF 步骤有序列表＋自然语言（正本体例）——不触发 T3",
+                  _VALID, [], None))
 
     failures = []
     for name, text, expect_errors, expect_warns in cases:
