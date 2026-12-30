@@ -51,6 +51,12 @@ check_mrd.py — jf-mrd-core 产物（MRD）校验门禁
       正文出现表格（| 开头连续行）→ WARN 回人工——主路径步骤用有序列表
       ＋自然语言（三要素并入自然语句）；JF 块内「业务规则」小节的表格
       合法（R1/R2 语境），只卡主路径步骤段
+  T4  UC/JF 导语业务化 WARN（issue #310）  UC/JF 标题行（含加粗伪标题）
+      命中「所属流程：｜所属域：｜主路径：JF-｜执行角色：」类「字段名：值」
+      结构元数据模式（≥2 个连续字段）→ WARN 逐处报位置——导语须业务语言
+      （谁在什么业务情形下做什么、达成什么业务目的），结构元数据迁
+      front matter/图注索引；存量父链圆括注（CP-01 › UC-02 ｜ 角色）
+      不报（issue #310 存量兼容口径，不误伤 2608）
 
 **为什么不用 PyYAML**：本套件随 skill 发布的脚本一律零外部依赖（同 check_shaping /
 check_design / validate_manifest）。front-matter 的 schema 是封闭的——10 个标量字段
@@ -965,6 +971,61 @@ def _check_jf_step_table(text: str, report: Report):
     _flush()
 
 
+# ---------------------------------------------------------------- UC/JF 导语业务化（#310）
+
+# T4 UC/JF 导语业务化门禁（issue #310，owner 2026-12-30 批注「所有对 CP、UC、JF 的
+# 描述，要从业务角度进行描述……本文是站在业务人员角度描述业务需求」——SKILL.md
+# 「UC/JF 导语业务化」的机检面）。TP 市场 MRD 六轮批注走形形态＝UC/JF 标题/导语写成
+# 「所属流程：CP-01 ｜ 所属域：xx ｜ 主路径：JF-01 ｜ 执行角色：xx」结构元数据行。
+# 判据：UC/JF 标题行（真标题或加粗伪标题）出现 ≥2 个连续「字段名：值」结构元数据
+# 字段（字段名取结构归属类词形——所属/主路径/执行角色/所属域/所属流程/对应/关联…）。
+# 存量兼容（issue #310）：父链圆括注（`JF-01 …（CP-01 › UC-02 ｜ 角色）`）不报
+# ——那是 issue #310 之前的正本体例（存量 2608 大量使用），只 WARN 新走形形态。
+# UC/JF 标题判据复用 T3 的 _is_jf_heading_title 思路（剥章节号/加粗标记后以 UC-\d+/
+# JF-\d+ 开头或含「用户旅程」/「用例」）。
+
+_STRUCT_FIELD_RE = re.compile(
+    r"(所属流程|所属域|主路径|执行角色|所属用例|所属旅程|所属CP|所属UC|所属JF|"
+    r"关联用例|关联流程|对应角色|主导角色|归属流程|归属域)[ \t]*[:：]")
+
+
+def _is_uc_or_jf_heading_title(title: str) -> bool:
+    t = title.strip()
+    t = re.sub(r"^\d+(?:\.\d+)*[ \t]+", "", t)     # 剥章节号 4.1.1.1
+    t = re.sub(r"^\*\*[ \t]*", "", t)              # 剥加粗标记 **JF-01 …
+    return bool(re.match(r"(?:UC|JF)-\d+", t)) or "用户旅程" in t or "用例" in t
+
+
+def _check_lead_in_metadata(text: str, report: Report):
+    """T4：UC/JF 标题行命中结构元数据导语（≥2 个连续「字段名：值」）→ WARN 逐处报位置。
+
+    只看标题行（真标题 # 与加粗伪标题 **…**）——结构元数据行做导语的走形形态
+    就是长在标题/标题后第一行上的；正文/图注里写「来源：…」「追溯：…」是
+    合法正文，不在本门禁管辖（元话术禁令的「正文位置合法」口径）。
+    连续判据：同一行内结构字段命中 ≥2 个（单个「执行角色：xx」可能是普通
+    正文叙述，两个以上连排才是元数据行形态）。
+    """
+    for i, line in enumerate(text.splitlines(), 1):
+        h = HEADING_RE.match(line)
+        bold = re.match(r"^[ \t]*\*\*[ \t]*(.+?)[ \t]*\*\*[ \t]*$", line)
+        if h or bold:
+            title = h.group(2) if h else bold.group(1)
+            if not _is_uc_or_jf_heading_title(title):
+                continue
+        else:
+            continue
+        fields = _STRUCT_FIELD_RE.findall(line)
+        if len(fields) >= 2:
+            report.warn(
+                "T4", "第 %d 行 UC/JF 标题导语为结构元数据行（%s）——"
+                      "issue #310（owner 2026-12-30 批注）：UC/JF 标题与导语须"
+                      "业务语言（谁在什么业务情形下做什么、达成什么业务目的），"
+                      "禁「所属流程：｜所属域：｜主路径：JF-｜执行角色：」类"
+                      "结构元数据导语；父链归属迁 front matter/图注索引/"
+                      "层级总览图/追溯列等机读元数据承载"
+                      % (i, "｜".join(fields)))
+
+
 def check_mrd(text: str) -> Report:
     report = Report()
     _check_front_matter(text, report)
@@ -978,6 +1039,7 @@ def check_mrd(text: str) -> Report:
     _check_term_drift(text, report)
     _check_jf_suffix(text, report)
     _check_jf_step_table(text, report)
+    _check_lead_in_metadata(text, report)
     return report
 
 
@@ -1042,7 +1104,7 @@ flowchart TD
 
 会员（BRO）对积分账户（BEN）加分。
 
-##### 4.1.1.1 JF-01 完成任务得分旅程（CP-01 › UC-01 ｜ 会员）
+##### 4.1.1.1 JF-01 完成任务得分旅程（会员完成任务后获得积分入账）
 
 - 进入任务页 → 完成任务 → 系统加分
 
@@ -1057,7 +1119,7 @@ flowchart TD
 
 **业务状态切换**
 
-##### 4.1.1.2 SM-01 积分账户状态机（CP-01 › UC-01 › JF-01）
+##### 4.1.1.2 SM-01 积分账户状态机（积分入账后账户态流转）
 
 - 正常 → 冻结 → 正常
 
@@ -1135,7 +1197,7 @@ def self_test() -> int:
 
     # 9 个内容块
     cases.append(("缺 SM 块",
-                  _mutate("##### 4.1.1.2 SM-01 积分账户状态机（CP-01 › UC-01 › JF-01）\n\n"
+                  _mutate("##### 4.1.1.2 SM-01 积分账户状态机（积分入账后账户态流转）\n\n"
                           "- 正常 → 冻结 → 正常\n\n", ""), ["K1"], None))
     cases.append(("缺 DR 块（连同 D-01 一起摘掉，只报 K1 不刷屏 D1/D2）",
                   _mutate("## 6. DR 决策记录\n\n- **D-01** 积分上限取 100 还是 200\n"
@@ -1240,7 +1302,7 @@ def self_test() -> int:
     # 而文档含 JF 块。先摘掉嵌套 SM-01 再立顶层块。
     cases.append(("SM 顶层集中制（K1 位置 WARN 回人工）",
                   _mutate(
-                      "##### 4.1.1.2 SM-01 积分账户状态机（CP-01 › UC-01 › JF-01）\n\n"
+                      "##### 4.1.1.2 SM-01 积分账户状态机（积分入账后账户态流转）\n\n"
                       "- 正常 → 冻结 → 正常\n\n",
                       "")
                   .replace("## 5. 需求级全局规则",
@@ -1394,8 +1456,8 @@ def self_test() -> int:
     # 区分形态是走形（TP 市场 MRD v1.7 实例）；正本＝JF-xx 模块内全局连续递增。
     # 正例：JF 标题与正文引用各一处后缀形态 → WARN 逐处报位置
     cases.append(("JF 字母后缀编号（T2 WARN 回人工）", _mutate(
-        "##### 4.1.1.1 JF-01 完成任务得分旅程（CP-01 › UC-01 ｜ 会员）",
-        "##### 4.1.1.1 JF-01A 完成任务得分旅程（CP-01 › UC-01 ｜ 会员）",
+        "##### 4.1.1.1 JF-01 完成任务得分旅程（会员完成任务后获得积分入账）",
+        "##### 4.1.1.1 JF-01A 完成任务得分旅程（会员完成任务后获得积分入账）",
     ).replace(
         "- 进入任务页 → 完成任务 → 系统加分",
         "- 进入任务页 → 完成任务 → 系统加分（参考 JF-01B 分支旅程）"),
@@ -1434,6 +1496,41 @@ def self_test() -> int:
     # 用例显式留名）
     cases.append(("JF 步骤有序列表＋自然语言（正本体例）——不触发 T3",
                   _VALID, [], None))
+
+    # T4（issue #310）：UC/JF 标题导语写成「字段名：值」结构元数据行
+    # （TP 市场 MRD 六轮批注走形形态）→ WARN 逐处报位置。
+    # 正例：JF 标题（真标题形态）+ UC 标题（加粗伪标题形态）各一处 → 逐处报
+    cases.append(("JF 标题结构元数据导语（T4 WARN 回人工）", _mutate(
+        "##### 4.1.1.1 JF-01 完成任务得分旅程（会员完成任务后获得积分入账）",
+        "##### 4.1.1.1 JF-01 完成任务得分旅程（所属流程：CP-01 ｜ "
+        "执行角色：会员 ｜ 所属域：运营）"),
+                  [], ["T4"]))
+    cases.append(("UC 加粗伪标题结构元数据导语（T4 WARN 回人工）", _mutate(
+        "#### 4.1.1 UC-01 会员完成任务得分",
+        "**UC-01 会员完成任务得分（所属流程：CP-01 ｜ 主路径：JF-01 ｜ "
+        "执行角色：会员）**"),
+                  [], ["T4"]))
+    # T4 反例：业务导语（谁在什么业务情形下做什么、达成什么业务目的）——
+    # _VALID 本体即此形态（JF-01 标题业务括注），用例显式留名
+    cases.append(("JF 标题业务导语（正本体例）——不触发 T4", _VALID, [], None))
+    # T4 存量兼容反例：父链圆括注（issue #310 之前的正本体例，存量 2608
+    # 大量使用）不报——只 WARN 新走形（结构元数据行），不误伤存量
+    cases.append(("JF 标题父链圆括注（存量 2608 形态）——不触发 T4", _mutate(
+        "##### 4.1.1.1 JF-01 完成任务得分旅程（会员完成任务后获得积分入账）",
+        "##### 4.1.1.1 JF-01 完成任务得分旅程（CP-01 › UC-01 ｜ 会员）"),
+                  [], None))
+    # T4 反例：单个「执行角色：」字段（可能是普通正文叙述）不触发——
+    # 连续 ≥2 个字段才是元数据行形态
+    cases.append(("JF 标题单字段（非元数据行形态）——不触发 T4", _mutate(
+        "##### 4.1.1.1 JF-01 完成任务得分旅程（会员完成任务后获得积分入账）",
+        "##### 4.1.1.1 JF-01 完成任务得分旅程（执行角色：会员）"),
+                  [], None))
+    # T4 反例：非 UC/JF 标题（如 CP 标题、普通章节）写结构元数据不在
+    # 本门禁管辖（标题元话术禁令的正文人工面，机检只锚 UC/JF）
+    cases.append(("CP 标题带结构元数据字段——不触发 T4（不误报管辖外标题）", _mutate(
+        "### 4.1 CP-01 积分获取",
+        "### 4.1 CP-01 积分获取（所属域：运营 ｜ 执行角色：会员）"),
+                  [], None))
 
     failures = []
     for name, text, expect_errors, expect_warns in cases:
